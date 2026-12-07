@@ -1,7 +1,7 @@
 from web3 import HTTPProvider, Web3
 from web3.exceptions import BadFunctionCallOutput
 from web3.middleware import ExtraDataToPOAMiddleware
-from decimal import Decimal
+from decimal import Decimal, ROUND_UP
 from flask import current_app as app
 import time
 import statistics as st
@@ -16,6 +16,7 @@ from .config import (
     get_min_token_transfer_threshold,
 )
 from .models import Accounts, Wallets, db
+from .utils import estimate_value_transfer_gas
 
 
 def make_provider(url=None, timeout=None):
@@ -343,12 +344,6 @@ class Coin:
         multiplier = Decimal(
             config["MULTIPLIER"]
         )  # make max fee per gas as *MULTIPLIER of base price + fee
-        transaction = {
-            "from": self.provider.to_checksum_address(account),
-            "to": self.provider.to_checksum_address(destination),
-            "value": self.provider.to_wei(0, "ether"),
-        }  # transaction example for counting gas
-        gas_count = self.provider.eth.estimate_gas(transaction)
         max_fee_per_gas = (
             self.provider.from_wei(self.provider.eth.gas_price, "ether") + Decimal(fee)
         ) * multiplier
@@ -367,6 +362,12 @@ class Coin:
             return False
 
         l1_fee = _get_l1_fee(self.provider)
+        gas_count = estimate_value_transfer_gas(
+            self.provider,
+            account,
+            destination,
+            self.provider.to_wei(account_balance, "ether"),
+        )
         can_send = account_balance - (gas_count * max_fee_per_gas) - l1_fee
 
         if can_send <= 0:
@@ -935,18 +936,28 @@ class Token:
                 )
                 < need_crypto
             ):
-                need_to_send = need_crypto - self.provider.from_wei(
-                    self.provider.eth.get_balance(account), "ether"
+                balance = Decimal(
+                    self.provider.from_wei(
+                        self.provider.eth.get_balance(account), "ether"
+                    )
                 )
-                transaction = {
-                    "from": self.provider.to_checksum_address(
-                        self.get_fee_deposit_account()
-                    ),
-                    "to": self.provider.to_checksum_address(account),
-                    "value": self.provider.to_wei(0, "ether"),
-                }  # transaction example for counting gas
+                # Seed with MULTIPLIER headroom: OP L1 fee / gas can move between
+                # estimate and broadcast, and to_wei truncates fractional wei.
+                need_to_send = (need_crypto * Decimal(config["MULTIPLIER"])) - balance
+                if need_to_send <= 0:
+                    need_to_send = need_crypto - balance
+                need_to_send_wei = int(
+                    (need_to_send * Decimal(10**18)).to_integral_value(
+                        rounding=ROUND_UP
+                    )
+                )
+                gas_source = self.get_fee_deposit_account()
+                # Estimate the ETH we actually send. A value-0 estimate underprices
+                # the first transfer into an invoice address that has never held ETH.
                 gas_coin_count = int(
-                    self.provider.eth.estimate_gas(transaction)
+                    estimate_value_transfer_gas(
+                        self.provider, gas_source, account, need_to_send_wei
+                    )
                     * Decimal(config["MULTIPLIER"])
                 )  # make it bigger for sure
                 max_fee_per_gas_coin = (
@@ -954,16 +965,12 @@ class Token:
                 ) * Decimal(config["MULTIPLIER"])
 
                 tx = {
-                    "from": self.provider.to_checksum_address(
-                        self.get_fee_deposit_account()
-                    ),
+                    "from": self.provider.to_checksum_address(gas_source),
                     "to": self.provider.to_checksum_address(account),
-                    "value": self.provider.to_hex(
-                        self.provider.to_wei(need_to_send, "ether")
-                    ),
+                    "value": self.provider.to_hex(need_to_send_wei),
                     "nonce": self.provider.eth.get_transaction_count(
-                        self.get_fee_deposit_account(),
-                        block_identifier="pending"
+                        gas_source,
+                        block_identifier="pending",
                     ),
                     "gas": self.provider.to_hex(gas_coin_count),
                     "maxFeePerGas": self.provider.to_hex(
@@ -975,7 +982,7 @@ class Token:
                     "chainId": self.provider.eth.chain_id,
                 }
                 signed_tx = self.provider.eth.account.sign_transaction(
-                    tx, self.get_seed_from_address(self.get_fee_deposit_account())
+                    tx, self.get_seed_from_address(gas_source)
                 )
                 txid = self.provider.eth.send_raw_transaction(signed_tx.raw_transaction)
 

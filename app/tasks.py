@@ -13,7 +13,7 @@ from .config import COIN, config, get_min_token_transfer_threshold
 from .encryption import Encryption
 from .models import Accounts, db
 from .token import Token, Coin, get_all_accounts, make_provider, _get_l1_fee
-from .utils import skip_if_running
+from .utils import estimate_value_transfer_gas, skip_if_running
 
 logger = get_task_logger(__name__)
 
@@ -185,12 +185,11 @@ def _sweep_native(
     max_fee_per_gas = (
         decimal.Decimal(w3.from_wei(gas_price, "ether")) + fee
     ) * multiplier
-    gas_count = w3.eth.estimate_gas(
-        {
-            "from": w3.to_checksum_address(account),
-            "to": w3.to_checksum_address(destination),
-            "value": w3.to_wei(0, "ether"),
-        }
+    gas_count = estimate_value_transfer_gas(
+        w3,
+        account,
+        destination,
+        w3.to_wei(balance, "ether"),
     )
     l1_fee = _get_l1_fee(w3)
     can_send = balance - (gas_count * max_fee_per_gas) - l1_fee
@@ -271,12 +270,11 @@ def _sweep_token(
             decimal.Decimal(w3.from_wei(seed_gas_price, "ether")) + fee
         ) * multiplier
         seed_gas = int(
-            w3.eth.estimate_gas(
-                {
-                    "from": w3.to_checksum_address(destination),
-                    "to": w3.to_checksum_address(account),
-                    "value": w3.to_wei(0, "ether"),
-                }
+            estimate_value_transfer_gas(
+                w3,
+                destination,
+                account,
+                w3.to_wei(need_to_send, "ether"),
             )
             * multiplier
         )
