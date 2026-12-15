@@ -1,7 +1,12 @@
 from decimal import Decimal
 from unittest.mock import MagicMock
 
-from app.utils import DecimalConverter, chain_head, skip_if_running
+from app.utils import (
+    DecimalConverter,
+    chain_head,
+    estimate_value_transfer_gas,
+    skip_if_running,
+)
 
 
 class TestChainHead:
@@ -14,6 +19,70 @@ class TestChainHead:
         w3 = MagicMock()
         w3.eth.get_block_number.return_value = (999,)
         assert chain_head(w3) == 999
+
+
+class TestEstimateValueTransferGas:
+    def test_estimates_the_real_value_and_destination(self):
+        w3 = MagicMock()
+        w3.to_checksum_address.side_effect = lambda addr: addr
+        w3.eth.estimate_gas.return_value = 204600
+
+        gas = estimate_value_transfer_gas(w3, "0xFrom", "0xTo", 10**18)
+
+        assert gas == 204600
+        w3.eth.estimate_gas.assert_called_once_with(
+            {"from": "0xFrom", "to": "0xTo", "value": 10**18}
+        )
+
+    def test_retries_with_one_wei_when_full_value_estimate_is_rejected(self):
+        w3 = MagicMock()
+        w3.to_checksum_address.side_effect = lambda addr: addr
+        w3.eth.estimate_gas.side_effect = [ValueError("insufficient funds"), 21000]
+
+        gas = estimate_value_transfer_gas(w3, "0xFrom", "0xTo", 5 * 10**18)
+
+        assert gas == 21000
+        assert w3.eth.estimate_gas.call_args_list[1].args[0]["value"] == 1
+
+    def test_retries_provider_insufficient_funds_error(self):
+        from web3.exceptions import Web3RPCError
+
+        w3 = MagicMock()
+        w3.to_checksum_address.side_effect = lambda addr: addr
+        w3.eth.estimate_gas.side_effect = [
+            Web3RPCError("insufficient funds for gas * price + value"),
+            21000,
+        ]
+
+        gas = estimate_value_transfer_gas(w3, "0xFrom", "0xTo", 5 * 10**18)
+
+        assert gas == 21000
+        assert w3.eth.estimate_gas.call_count == 2
+
+    def test_does_not_retry_other_estimate_failures(self):
+        w3 = MagicMock()
+        w3.to_checksum_address.side_effect = lambda addr: addr
+        w3.eth.estimate_gas.side_effect = ValueError("execution reverted")
+
+        try:
+            estimate_value_transfer_gas(w3, "0xFrom", "0xTo", 5 * 10**18)
+        except ValueError as exc:
+            assert str(exc) == "execution reverted"
+        else:
+            raise AssertionError("expected the original estimate error")
+
+        w3.eth.estimate_gas.assert_called_once()
+
+    def test_zero_value_is_estimated_as_one_wei(self):
+        w3 = MagicMock()
+        w3.to_checksum_address.side_effect = lambda addr: addr
+        w3.eth.estimate_gas.return_value = 21000
+
+        estimate_value_transfer_gas(w3, "0xFrom", "0xTo", 0)
+
+        w3.eth.estimate_gas.assert_called_once_with(
+            {"from": "0xFrom", "to": "0xTo", "value": 1}
+        )
 
 
 class TestDecimalConverter:

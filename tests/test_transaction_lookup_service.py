@@ -17,6 +17,7 @@ def accounts():
 def mock_w3():
     w3 = MagicMock()
     w3.eth.block_number = 110
+    w3.eth.get_transaction_receipt.return_value = {"status": 1}
     w3.from_wei = lambda value, unit: Decimal(value) / Decimal(10**18)
     return w3
 
@@ -69,7 +70,29 @@ class TestRegularCoinTransaction:
         result = service.lookup("ETH", "0xtx1")
 
         assert result == [["0xOurWallet", Decimal(1), 10, "receive"]]
+        mock_w3.eth.get_transaction_receipt.assert_called_once_with("0xtx1")
         mock_w3.eth.get_block.assert_not_called()
+
+    @patch("app.services.transaction_lookup.get_all_accounts")
+    @patch("app.services.transaction_lookup.config")
+    def test_reverted_transfer_is_not_credited(
+        self, mock_config, mock_accounts, mock_w3, accounts, eth_config
+    ):
+        mock_config.__getitem__ = lambda self, key: eth_config[key]
+        mock_config.get = lambda key, default=None: eth_config.get(key, default)
+        mock_accounts.return_value = accounts
+        mock_w3.eth.get_transaction.return_value = {
+            "from": "0xSender",
+            "to": "0xOurWallet",
+            "value": 298 * 10**16,
+            "blockNumber": 100,
+        }
+        mock_w3.eth.get_transaction_receipt.return_value = {"status": 0}
+
+        service = TransactionLookupService(mock_w3)
+        result = service.lookup("ETH", "0xtx1")
+
+        assert result == []
 
     @patch("app.services.transaction_lookup.get_all_accounts")
     @patch("app.services.transaction_lookup.config")
@@ -165,6 +188,31 @@ class TestInternalCoinTransaction:
         result = service.lookup("ETH", "0xtx1")
 
         assert result == [["0xOurWallet", Decimal(2), 60, "receive"]]
+
+    @patch("app.services.transaction_lookup.tx_input_hex")
+    @patch("app.services.transaction_lookup.get_all_accounts")
+    @patch("app.services.transaction_lookup.config")
+    def test_reverted_contract_call_is_not_credited_from_block_delta(
+        self, mock_config, mock_accounts, mock_tx_input, mock_w3, eth_config
+    ):
+        mock_config.__getitem__ = lambda self, key: eth_config[key]
+        mock_accounts.return_value = ["0xOurWallet"]
+        mock_tx_input.return_value = "ourwallet"
+        mock_w3.eth.get_transaction.return_value = {
+            "from": "0xContractCaller",
+            "to": "0xSomeContract",
+            "value": 0,
+            "blockNumber": 50,
+        }
+        mock_w3.eth.get_transaction_receipt.return_value = {"status": 0}
+        mock_w3.eth.get_balance.side_effect = [0, 2 * 10**18]
+
+        service = TransactionLookupService(mock_w3)
+        result = service.lookup("ETH", "0xtx1")
+
+        assert result == []
+        mock_w3.eth.get_block.assert_not_called()
+        mock_w3.eth.get_balance.assert_not_called()
 
     @patch("app.services.transaction_lookup.tx_input_hex")
     @patch("app.services.transaction_lookup.get_all_accounts")

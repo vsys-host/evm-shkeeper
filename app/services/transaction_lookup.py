@@ -63,6 +63,15 @@ class TransactionLookupService:
         try:
             transaction = self.w3.eth.get_transaction(txid)
             logger.warning("Checking transaction %s", txid)
+            receipt = self.w3.eth.get_transaction_receipt(txid)
+            if receipt["status"] != 1:
+                logger.warning(
+                    "Transaction %s reverted (status=%s); not crediting %s",
+                    txid,
+                    receipt["status"],
+                    coin_symbol,
+                )
+                return []
             address, category = resolve_transaction_direction(
                 transaction["from"],
                 transaction["to"],

@@ -24,6 +24,52 @@ def chain_head(w3) -> int:
     return int(value)
 
 
+def _is_insufficient_funds(exc: BaseException) -> bool:
+    message = getattr(exc, "message", None)
+    text = str(exc) if not message else f"{message} {exc}"
+    return "insufficient funds" in text.lower()
+
+
+def estimate_value_transfer_gas(w3, from_addr, to_addr, value_wei) -> int:
+    """Gas for a native transfer of ``value_wei`` from ``from_addr`` to ``to_addr``.
+
+    A zero-value estimate is not used. After Glamsterdam (EIP-2780 / EIP-8037)
+    a value-0 call can cost 15,000 gas, while any positive value needs at least
+    21,000, and the first transfer into an empty account adds the account-creation
+    cost. The node is asked for the real value and destination. If that
+    simulation is rejected because value plus gas exceeds the balance, the same
+    destination is retried with 1 wei, which still selects the value-transfer
+    schedule. Any other failure is raised unchanged.
+    """
+    value_wei = int(value_wei)
+
+    def _estimate(amount: int) -> int:
+        return int(
+            w3.eth.estimate_gas(
+                {
+                    "from": w3.to_checksum_address(from_addr),
+                    "to": w3.to_checksum_address(to_addr),
+                    "value": amount,
+                }
+            )
+        )
+
+    if value_wei > 1:
+        try:
+            return _estimate(value_wei)
+        except Exception as exc:
+            if not _is_insufficient_funds(exc):
+                raise
+            logger.warning(
+                "Gas estimate for %s wei from %s to %s failed (%s); retrying with 1 wei",
+                value_wei,
+                from_addr,
+                to_addr,
+                exc,
+            )
+    return _estimate(1)
+
+
 def tx_input_hex(transaction) -> str:
     """Return transaction input as lowercase hex string without 0x prefix.
 
