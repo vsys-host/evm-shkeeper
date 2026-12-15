@@ -17,6 +17,7 @@ from .config import (
 )
 from .models import Accounts, Wallets, db
 from .services import fda as fda_service
+from .utils import estimate_value_transfer_gas
 
 
 def make_provider(url=None, timeout=None):
@@ -300,12 +301,6 @@ class Coin:
         multiplier = Decimal(
             config["MULTIPLIER"]
         )  # make max fee per gas as *MULTIPLIER of base price + fee
-        transaction = {
-            "from": self.provider.to_checksum_address(account),
-            "to": self.provider.to_checksum_address(destination),
-            "value": self.provider.to_wei(0, "ether"),
-        }  # transaction example for counting gas
-        gas_count = self.provider.eth.estimate_gas(transaction)
         max_fee_per_gas = (
             self.provider.from_wei(self.provider.eth.gas_price, "ether") + Decimal(fee)
         ) * multiplier
@@ -324,6 +319,12 @@ class Coin:
             return False
 
         l1_fee = _get_l1_fee(self.provider)
+        gas_count = estimate_value_transfer_gas(
+            self.provider,
+            account,
+            destination,
+            self.provider.to_wei(account_balance, "ether"),
+        )
         can_send = account_balance - (gas_count * max_fee_per_gas) - l1_fee
 
         if can_send <= 0:
@@ -862,13 +863,12 @@ class Token:
                     )
                 )
                 gas_source = destination
-                transaction = {
-                    "from": self.provider.to_checksum_address(gas_source),
-                    "to": self.provider.to_checksum_address(account),
-                    "value": self.provider.to_wei(0, "ether"),
-                }  # transaction example for counting gas
+                # Estimate the ETH we actually send. A value-0 estimate underprices
+                # the first transfer into an invoice address that has never held ETH.
                 gas_coin_count = int(
-                    self.provider.eth.estimate_gas(transaction)
+                    estimate_value_transfer_gas(
+                        self.provider, gas_source, account, need_to_send_wei
+                    )
                     * Decimal(config["MULTIPLIER"])
                 )  # make it bigger for sure
                 max_fee_per_gas_coin = (
